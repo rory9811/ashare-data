@@ -1,0 +1,50 @@
+{
+  "market": "us",
+  "source": "Yahoo Finance（yfinance），复权日线",
+  "benchmark": "SPY",
+  "run_started_utc": "2026-12-05T03:38:46+00:00",
+  "run_finished_utc": "2026-12-05T03:47:07+00:00",
+  "trade_day": "2026-12-04",
+  "instruments": 11723,
+  "ok": 11723,
+  "failed": 0,
+  "failed_sample": [],
+  "stale": {
+    "RDIB": "2026-12-03",
+    "SVA": "2026-11-20",
+    "GSGF": "2026-12-01",
+    "INDS": "2026-12-03",
+    "VEN": "2026-12-03",
+    "YASX": "2026-12-01"
+  },
+  "columns": [
+    "code",
+    "name",
+    "kind",
+    "date",
+    "close",
+    "ma50",
+    "ma200",
+    "trend",
+    "chg_1w",
+    "chg_4w",
+    "chg_13w",
+    "rel_1w",
+    "rel_4w",
+    "rel_13w",
+    "high_250",
+    "pct_from_high",
+    "amt_20d",
+    "amt_pct"
+  ],
+  "history_weeks": 104,
+  "history_format": "ohlcv-weekly-104",
+  "ohlcv_fields": [
+    "week",
+    "open",
+    "high",
+    "low",
+    "close",
+    "amount"
+  ]
+}
