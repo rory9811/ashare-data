@@ -18,8 +18,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # 六千多个代码逐个查询，单台机器要三四个小时，超过时限就前功尽弃；
-  # 所以先决定要不要算，再分六份并行取数，最后合并发布。任何一份失败都不发布残缺数据。
+  # 七千多个代码逐个查询（股票和指数各查日线、月线两次，ETF 查十年日线），单台机器要五六个小时，
+  # 超过时限就前功尽弃；所以先决定要不要算，再分八份并行取数，最后合并发布。任何一份失败都不发布残缺数据。
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -51,14 +51,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - run: pip install baostock
-      - run: python scripts/update_cn.py fetch --shard ${{ matrix.shard }} --of 6 --trade-day ${{ needs.plan.outputs.trade_day }}
+      - run: python scripts/update_cn.py fetch --shard ${{ matrix.shard }} --of 8 --trade-day ${{ needs.plan.outputs.trade_day }}
       - uses: actions/upload-artifact@v4
         with:
           name: cn-shard-${{ matrix.shard }}
@@ -80,7 +80,7 @@ jobs:
           pattern: cn-shard-*
           path: shards
           merge-multiple: true
-      - run: python scripts/update_cn.py merge --of 6
+      - run: python scripts/update_cn.py merge --of 8
       - name: Publish to the data-cn branch
         # 数据只保留最新一份：每次用一个没有历史的新提交覆盖 data-cn 分支，仓库不会越来越大。
         env:

@@ -1,21 +1,28 @@
-"""画一个主题的走势图，并算出价格结构：几只代表股和基准，两年周线。
+"""画一个主题的走势图，给出三个期限的方向和强弱，并算出价格结构：几只代表股和基准，两年周线加十年月线。
 
-输入：本仓库数据分支里的 ohlcv/<代码>.csv（每周一行：开、高、低、收、成交额），
-本地 --ohlcv 文件夹里没有的会自动用 curl 下载。
+输入：本仓库数据分支里的 ohlcv/<代码>.csv（每周一行：开、高、低、收、成交额）、monthly/<代码>.csv
+（每月一行：月收盘）和 ma_latest.csv（每个代码的期限读数），本地没有的会自动用 curl 下载。
 输出三样东西：
   <out>.png         给模型看。上面每只代表股一格：周 K 线（对数刻度）、10 周和 40 周均线
                     （约等于 50 日和 200 日均线，和方向标签一致）、程序找出的波段高低点
                     （小三角）、当前或刚被突破的横盘区间（浅色方框），下面是每周成交额和
                     它的 10 周均值。最下面两格：左边各代码和基准的走势（起点 = 100），
-                    右边相对基准的强弱（代码 ÷ 基准，起点 = 100）。
+                    右边相对基准的强弱（代码 ÷ 基准，起点 = 100）。再下面一格是近十年月收盘，
+                    每条线以自己十年内的最高月收盘为 100，看现价在多年里处在什么位置。
   <out>.widget.txt  账本文档里图表组件的完整代码（走势对比，数据已内嵌，隔周取一个点）。
-  标准输出          数字摘要（区间涨跌、高低点、相对基准）、价格结构（见 structure 函数）、
+  标准输出          多期限（每个代码和主题整体的方向、强弱，三个期限和近况的涨跌，多年位置；
+                    数字和 ma_latest.csv 一致，主题整体由本程序按多数合成，见 theme_horizons）、
+                    数字摘要（两年区间涨跌、高低点）、价格结构（见 structure 函数）、
                     趋势体质（见 path_stats、heat）。
 图只用来看形状；写进账本的数字一律取自标准输出或 ma_latest.csv，不从图上读。
 每一项结构读数对应哪种理论、怎么解读，见《股票价格理论手册》。
 
 用法：
-  python3 -I theme_chart.py --market us --codes MU,WDC,STX --out storage
+  python3 -I theme_chart.py --market us --codes MU,WDC,STX --out storage --dir up
+  python3 -I theme_chart.py --market us --codes GLD,SLV,GDX --absolute GLD,SLV --out metals --dir down
+--dir 是主题的方向（up 向上、down 向下），给了就输出“价格与主题方向”；
+--absolute 列出不比大盘强弱的代码：跟踪债券、商品、汇率的 ETF（利率、商品、汇率三类行自动算在内），
+它们只看自身方向，主题的强弱只由其余代码合成。
 只依赖标准库、matplotlib 和 curl。
 """
 
@@ -31,7 +38,12 @@ import subprocess
 import sys
 
 BENCH = {"us": "SPY", "cn": "000300.SH"}
-DATA_URL = "https://raw.githubusercontent.com/rory9811/ashare-data/data-{m}/{m}/ohlcv/{f}.csv"
+DATA_URL = "https://raw.githubusercontent.com/rory9811/ashare-data/data-{m}/{m}/{sub}/{f}.csv"
+MA_URL = "https://raw.githubusercontent.com/rory9811/ashare-data/data-{m}/{m}/ma_latest.csv"
+DIRECTION_WORDS = ("上涨", "上涨中回调", "转跌", "下跌", "下跌中反弹", "转涨", "震荡")
+STRENGTH_WORDS = ("强", "强中回落", "转弱", "弱", "弱中反弹", "转强", "反复")
+ABSOLUTE_KINDS = {"利率", "商品", "汇率"}
+HORIZON_NAMES = (("52w", "长期（近 52 周）"), ("26w", "中期（近 26 周）"), ("13w", "短期（近 13 周）"))
 # 上涨、下跌 K 线的颜色，按各市场习惯：美股绿涨红跌，A 股红涨绿跌
 CANDLE = {"us": ("#26a69a", "#ef5350"), "cn": ("#e5484d", "#26a69a")}
 MIN_WEEKS = 26
@@ -45,11 +57,11 @@ def safe_name(code):
     return re.sub(r"[^A-Za-z0-9.\-]", "_", code)
 
 
-def ensure_file(folder, market, code):
+def ensure_file(folder, market, code, sub="ohlcv"):
     path = os.path.join(folder, safe_name(code) + ".csv")
     if not os.path.exists(path):
         os.makedirs(folder, exist_ok=True)
-        url = DATA_URL.format(m=market, f=safe_name(code))
+        url = DATA_URL.format(m=market, sub=sub, f=safe_name(code))
         r = subprocess.run(["curl", "-fsSL", "--retry", "2", "-o", path, url], capture_output=True, text=True)
         if r.returncode != 0:
             if os.path.exists(path):
@@ -69,6 +81,131 @@ def load_bars(path):
             bars.append({"w": row["week"], "o": num("open", c), "h": num("high", c),
                          "l": num("low", c), "c": c, "a": num("amount", 0.0)})
     return bars
+
+
+def load_months(path):
+    with open(path, encoding="utf-8") as f:
+        return [(r["month"], float(r["close"])) for r in csv.DictReader(f) if r.get("close")]
+
+
+def load_ma_rows(path, market, codes):
+    """ma_latest.csv 里这几个代码的行；本地文件超过 6 小时就重新下载。"""
+    import time
+    if not os.path.exists(path) or time.time() - os.path.getmtime(path) > 6 * 3600:
+        r = subprocess.run(["curl", "-fsSL", "--retry", "2", "-o", path, MA_URL.format(m=market)],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            return {}
+    want = set(codes)
+    with open(path, encoding="utf-8") as f:
+        return {r["code"]: r for r in csv.DictReader(f) if r["code"] in want}
+
+
+def num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def combine(long, mid, short, words):
+    """和 common.py 的同名函数一致：按长期、中期、短期的正负给标签，0 算正。"""
+    if long is None or mid is None or short is None:
+        return "数据不足"
+    lo, md, sh = long >= 0, mid >= 0, short >= 0
+    if lo == md == sh:
+        return words[0] if lo else words[3]
+    if lo == md:
+        return words[1] if lo else words[4]
+    if md == sh:
+        return words[2] if lo else words[5]
+    return words[6]
+
+
+def vote(values):
+    """主题在一个期限上的方向：代表资产多数在哪一边；一半对一半时看等权平均的正负。"""
+    vals = [v for v in values if v is not None]
+    if not vals:
+        return None, ""
+    up = sum(1 for v in vals if v >= 0)
+    down = len(vals) - up
+    sign = 1 if up > down else -1 if down > up else (1 if sum(vals) >= 0 else -1)
+    return sign, f"{up} 涨 {down} 跌"
+
+
+def theme_horizons(rows, codes, absolute, theme_dir):
+    """主题整体的方向和强弱：每个期限按代表资产多数合成，再用同一套组合规则给标签。
+    强弱只用股票类代码（不在 absolute 里的）。"""
+    out = {"方向": None, "强弱": None, "各期限": {}}
+    dir_signs, str_signs = {}, {}
+    equity = [c for c in codes if c not in absolute]
+    for key, name in HORIZON_NAMES:
+        sign, txt = vote([num(rows[c].get(f"chg_{key}")) for c in codes if c in rows])
+        dir_signs[key] = sign
+        line = {"方向": ("涨" if sign == 1 else "跌" if sign == -1 else "数据不足") + f"（{txt}）"}
+        if equity:
+            rel = [num(rows[c].get(f"rel_{key}")) for c in equity if c in rows]
+            ssign, _ = vote(rel)
+            up = sum(1 for v in rel if v is not None and v >= 0)
+            down = sum(1 for v in rel if v is not None and v < 0)
+            str_signs[key] = ssign
+            line["强弱"] = ("强" if ssign == 1 else "弱" if ssign == -1 else "数据不足") + f"（{up} 强 {down} 弱）"
+        out["各期限"][name] = line
+    out["方向"] = combine(dir_signs["52w"], dir_signs["26w"], dir_signs["13w"], DIRECTION_WORDS)
+    out["强弱"] = (combine(str_signs["52w"], str_signs["26w"], str_signs["13w"], STRENGTH_WORDS)
+                   if equity else "不适用（代表资产都不比大盘）")
+    if equity and len(equity) < len(codes):
+        out["强弱只用"] = "、".join(equity)
+    if theme_dir:
+        up_dir, down_dir = DIRECTION_WORDS[0:2] + (DIRECTION_WORDS[5],), DIRECTION_WORDS[2:5]
+        up_str, down_str = STRENGTH_WORDS[0:2] + (STRENGTH_WORDS[5],), STRENGTH_WORDS[2:5]
+        same_dir, opp_dir = (up_dir, down_dir) if theme_dir == "up" else (down_dir, up_dir)
+        same_str, opp_str = (up_str, down_str) if theme_dir == "up" else (down_str, up_str)
+        d = "顺向" if out["方向"] in same_dir else "逆向" if out["方向"] in opp_dir else "不明"
+        if not equity:
+            st = "不适用"
+        else:
+            st = "顺向" if out["强弱"] in same_str else "逆向" if out["强弱"] in opp_str else "不明"
+        if d == "顺向" and st in ("顺向", "不适用"):
+            both = "朝主题方向走"
+        elif d == "逆向" and st in ("逆向", "不适用"):
+            both = "朝主题反方向走"
+        else:
+            both = "不一致"
+        out["价格与主题方向"] = {"主题方向": "向上" if theme_dir == "up" else "向下",
+                               "方向": d, "强弱": st, "合起来": both}
+    return out
+
+
+def code_horizons(r, absolute):
+    """一个代码的期限读数，数字原样取自 ma_latest.csv。"""
+    is_rate = r["kind"] == "利率"
+    unit = "百分点" if is_rate else "%"
+    g = lambda k: num(r.get(k))
+    fmt2 = lambda v: "—" if v is None else f"{v:+.2f}"
+    line = {
+        "方向": r["trend"],
+        "强弱": "不适用（不比大盘）" if r["code"] in absolute and r.get("strength") not in ("基准",) else r.get("strength"),
+        f"近 13／26／52 周涨跌（{unit}）": "／".join(fmt2(g(f"chg_{k}")) for k in ("13w", "26w", "52w")),
+        "近况：近 1／4 周涨跌": "／".join(fmt2(g(f"chg_{k}")) for k in ("1w", "4w")),
+        "数据日期": r["date"],
+    }
+    if r["code"] not in absolute and r.get("strength") not in ("基准", "不适用"):
+        line["相对大盘 13／26／52 周（百分点）"] = "／".join(fmt2(g(f"rel_{k}")) for k in ("13w", "26w", "52w"))
+        line["近况：相对大盘近 1／4 周"] = "／".join(fmt2(g(f"rel_{k}")) for k in ("1w", "4w"))
+    months = int(g("months") or 0)
+    if g("pos_10y") is None:
+        line["多年位置"] = f"月线只有 {months} 个月（少于 36 个月不算）"
+    else:
+        txt = (f"近 3／5 年涨跌 {fmt2(g('chg_3y'))}／{fmt2(g('chg_5y'))}{unit}"
+               + ("" if r["code"] in absolute or r.get("strength") in ("基准", "不适用") else
+                  f"（相对大盘 {fmt2(g('rel_3y'))}／{fmt2(g('rel_5y'))}）")
+               + f"；现价在近 5 年区间 {g('pos_5y'):.0f}% 处、近 10 年区间 {g('pos_10y'):.0f}% 处"
+               + f"；距 10 年最高月收盘 {fmt2(g('from_high_10y'))}{unit}")
+        if months < 120:
+            txt += f"（只有 {months} 个月数据，“10 年”只覆盖这么长）"
+        line["多年位置"] = txt
+    return line
 
 
 def common_start(series):
@@ -591,9 +728,6 @@ def summary(code, weeks, idx, bench_idx):
     }
     if bench_idx is not None:
         line["相对基准，百分点"] = round(last - bench_idx[-1], 1)
-    for n, label in ((13, "近13周涨跌%"), (26, "近26周涨跌%")):
-        if len(idx) > n:
-            line[label] = round((last / idx[-1 - n] - 1) * 100, 1)
     return line
 
 
@@ -686,7 +820,7 @@ def draw_candles(ax, axv, bars, draw, market, x_range):
     axv.set_xlim(*x_range)
 
 
-def draw_png(path, market, weeks, codes, bench, idx, bars, structs):
+def draw_png(path, market, weeks, codes, bench, idx, bars, structs, months):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.dates as mdates
@@ -696,8 +830,10 @@ def draw_png(path, market, weeks, codes, bench, idx, bars, structs):
 
     ncol = 1 if len(codes) == 1 else 2
     nrow = (len(codes) + ncol - 1) // ncol
-    fig = plt.figure(figsize=(8 * ncol if ncol > 1 else 12, 5.2 * nrow + 4.6))
-    outer = GridSpec(nrow + 1, 1, figure=fig, height_ratios=[5.2] * nrow + [4.2], hspace=0.32,
+    has_months = any(months.get(c) for c in codes)
+    fig = plt.figure(figsize=(8 * ncol if ncol > 1 else 12, 5.2 * nrow + 4.6 + (3.8 if has_months else 0)))
+    outer = GridSpec(nrow + 1 + has_months, 1, figure=fig,
+                     height_ratios=[5.2] * nrow + [4.2] + ([3.4] if has_months else []), hspace=0.32,
                      top=0.95, bottom=0.04)
     xs_all = [mdates.date2num(date.fromisoformat(w)) for w in weeks]
     x_range = (xs_all[0] - 5, xs_all[-1] + 5)
@@ -747,6 +883,30 @@ def draw_png(path, market, weeks, codes, bench, idx, bars, structs):
         a.xaxis.set_major_locator(locator())
         a.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m"))
         a.tick_params(axis="x", labelsize=8)
+    if has_months:
+        ax3 = fig.add_subplot(outer[nrow + 1])
+        vals_all = []
+        for k, c in enumerate(codes + [bench]):
+            ms = months.get(c) or []
+            if len(ms) < 2:
+                continue
+            top = max(v for _, v in ms)
+            xs = [mdates.date2num(date(int(m[:4]), int(m[5:7]), 15)) for m, _ in ms]
+            ys = [v / top * 100 for _, v in ms]
+            vals_all += ys
+            if c == bench:
+                ax3.plot(xs, ys, color="0.45", linewidth=1.4, linestyle="--", label=f"{bench} (benchmark)")
+            else:
+                ax3.plot(xs, ys, color=colours[k], linewidth=1.6, label=c)
+        if vals_all:
+            log_axis(ax3, vals_all + [100])
+        ax3.axhline(100, color="0.6", linewidth=0.8)
+        ax3.set_title("monthly close, last 10 years; each line: its own 10-year high = 100 (log scale)", fontsize=10)
+        ax3.legend(loc="upper left", fontsize=8, frameon=False)
+        ax3.grid(True, color="0.92")
+        ax3.xaxis.set_major_locator(mdates.YearLocator())
+        ax3.xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
+        ax3.tick_params(axis="x", labelsize=8)
     fig.suptitle(f"Candles: {up_word} = week closed above its open, {down_word} = below. "
                  "Triangles = swing highs/lows found by the program. Shaded box = latest sideways range (by closes).",
                  fontsize=9, y=0.985)
@@ -825,6 +985,9 @@ def main():
     ap.add_argument("--out", required=True, help="输出文件名前缀")
     ap.add_argument("--ohlcv", default="ohlcv", help="周线文件夹，缺的文件自动下载到这里")
     ap.add_argument("--bench", help="默认美股 SPY，A 股 000300.SH")
+    ap.add_argument("--dir", choices=["up", "down"], help="主题的方向：up 向上，down 向下")
+    ap.add_argument("--absolute", default="",
+                    help="不比大盘强弱、只看自身方向的代码，逗号分隔（跟踪债券、商品、汇率的 ETF）")
     args = ap.parse_args()
 
     bench = args.bench or BENCH[args.market]
@@ -861,9 +1024,28 @@ def main():
         if bars[c][-1]["w"] != weeks[-1]:
             notes.append(f"{c} 最新一周是 {bars[c][-1]['w']}，比基准的 {weeks[-1]} 旧（停牌或数据滞后）")
 
+    months = {}
+    for c in codes + [bench]:
+        path = ensure_file(os.path.join(args.ohlcv, "..", "monthly"), args.market, c, sub="monthly")
+        months[c] = load_months(path) if path else []
+    ma_path = os.path.join(os.path.dirname(os.path.abspath(args.ohlcv)), f"ma_latest_{args.market}.csv")
+    ma_rows = load_ma_rows(ma_path, args.market, codes + [bench])
+    absolute = {c.strip() for c in args.absolute.split(",") if c.strip()}
+    absolute |= {c for c in codes if ma_rows.get(c, {}).get("kind") in ABSOLUTE_KINDS}
+    if len(ma_rows) < len(codes) + 1:
+        notes.append("ma_latest.csv 里缺这些代码的期限读数：" + "、".join(c for c in codes + [bench] if c not in ma_rows))
+    horizons = None
+    if ma_rows:
+        horizons = {
+            "说明": "方向看自身涨跌，强弱看相对大盘；标签由长期、中期、短期三个期限组合而成，近 1、4 周只是近况，"
+                    "多年位置是背景，都不进标签。规则见 README 和账本“价格怎么判”。",
+            "主题整体": theme_horizons(ma_rows, [c for c in codes if c in ma_rows], absolute, args.dir),
+            "各代码": {c: code_horizons(ma_rows[c], absolute) for c in codes + [bench] if c in ma_rows},
+        }
+
     structs = {c: structure(c, bars[c], by_week[bench]) for c in codes}
     structs[bench] = structure(bench, bars[bench], by_week[bench], is_bench=True)
-    draw_png(args.out + ".png", args.market, shown, codes, bench, idx, bars, structs)
+    draw_png(args.out + ".png", args.market, shown, codes, bench, idx, bars, structs, months)
     component = "theme-price-" + slug("-".join(codes))
     code = widget_code(shown, codes, bench, idx, component)
     # 代码里没有双引号和反斜杠，原样放进 JSON 字符串也不用转义
@@ -876,8 +1058,9 @@ def main():
         "数据": f"ohlcv 周线（复权），{shown[0]} 至 {shown[-1]}；走势对比起点记为 100",
         "基准": bench,
         "说明": notes,
-        "各代码": [summary(c, shown, idx[c], idx[bench] if c != bench else None) for c in codes]
-                 + [summary(bench, shown, idx[bench], None)],
+        "多期限（方向和强弱的依据，数字取自 ma_latest.csv）": horizons or "读不到 ma_latest.csv，没有期限读数",
+        "两年走势摘要": [summary(c, shown, idx[c], idx[bench] if c != bench else None) for c in codes]
+                       + [summary(bench, shown, idx[bench], None)],
         "价格结构（解读见《股票价格理论手册》）": {c: clean(structs[c]) for c in codes + [bench]},
         "趋势体质（两年完整周线）": heat(codes, bench, raw, weeks),
         "文件": [args.out + ".png", args.out + ".widget.txt"],

@@ -1,10 +1,14 @@
-"""A 股：每周更新全部股票、ETF 和指数的均线、方向、涨跌幅和相对沪深 300 强弱，以及两年周线。
+"""A 股：每周更新全部股票、ETF 和指数的三个期限的方向和强弱、涨跌幅、相对沪深 300 强弱和多年位置，
+以及两年周线和十年月线。
 
-数据源：baostock（免费、无需注册），前复权日线。baostock 不处理 ETF 的份额拆分，这里按价格跳变识别并折算
-（见 adjust_etf_splits），处理过的 ETF 记在 meta.json 的 etf_splits_adjusted 和 etf_split_sample。
-输出：data/cn/ma_latest.csv、history_w.csv、ohlcv/<代码>.csv、meta.json（列见 common.py 和 README）。
+数据源：baostock（免费、无需注册），前复权。股票和指数取两年日线和十年月线；ETF 取十年日线，再自己压成月线——
+baostock 不处理 ETF 的份额拆分，这里按日线价格跳变识别并折算（见 adjust_etf_splits），月线接口看不出拆分
+（真实行情一个月也可能涨跌 40%），所以 ETF 不用月线接口。处理过的 ETF 记在 meta.json 的
+etf_splits_adjusted 和 etf_split_sample。
+输出：data/cn/ma_latest.csv、history_w.csv、ohlcv/<代码>.csv、monthly/<代码>.csv、meta.json
+（列见 common.py 和 README）。
 
-六千多个代码逐个查询，一台机器要三四个小时，所以分三步，由工作流把中间一步并行：
+七千多个代码逐个查询，一台机器要五六个小时，所以分三步，由工作流把中间一步并行：
   plan             决定这次要不要算、算哪个交易日（写进 GITHUB_OUTPUT）：
                    - 最新交易日的日线 baostock 还没入库时跳过，留给下一次定时运行；
                    - 定时运行时，数据已覆盖最新交易日且成功率达标，也跳过；
@@ -25,14 +29,16 @@ import time
 
 import baostock as bs
 
-from common import add_liquidity_rank, add_relative, already_done, summarize, weekly_bars, write_outputs
+from common import (add_liquidity_rank, add_relative, already_done, monthly_closes, summarize, weekly_bars,
+                    write_outputs, years_before)
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 OUT_DIR = os.path.join(ROOT, "data", "cn")
 SHARD_DIR = os.path.join(ROOT, "shards")
 BENCH = "000300.SH"
 KEEP_TYPES = {"1": "股票", "2": "指数", "5": "ETF"}
-LOOKBACK_CALENDAR_DAYS = 760  # 两年多一点：够画 104 周走势，也够算 200 日均线和 250 日高点
+LOOKBACK_CALENDAR_DAYS = 760  # 两年多一点：够画 104 周走势，也够算 200 日均线、250 日高点和近 52 周涨跌
+LONG_YEARS = 10               # 月线回看十年，算多年位置
 # A 股 ETF 单日涨跌幅最多 20%（多数是 10%），收盘价一天之内变成前一天的 1.35 倍以上或 1/1.35 以下，
 # 只可能是份额拆分或合并。baostock 的前复权只处理股票的送转和分红，不处理 ETF 的拆分。
 ETF_SPLIT_JUMP = 1.35
@@ -84,6 +90,19 @@ def fetch_bars(code, start, end):
             for k, v in zip(cols, (d, _f(o), _f(h), _f(l), float(c), _f(a))):
                 cols[k].append(v)
     return cols, None
+
+
+def fetch_monthly(code, start, end):
+    """前复权月收盘：[(YYYY-MM, 收盘)]。只返回已经走完的月份（baostock 不给本月）。取不到返回空列表，
+    月线只用来算多年位置，不算失败。"""
+    rs = bs.query_history_k_data_plus(code, "date,close", start_date=start, end_date=end,
+                                      frequency="m", adjustflag="2")
+    out = []
+    while rs.error_code == "0" and rs.next():
+        d, c = rs.get_row_data()
+        if c:
+            out.append((d[:7], float(c)))
+    return out
 
 
 def adjust_etf_splits(bars):
@@ -144,25 +163,38 @@ def plan():
 
 def fetch(shard, of, trade_day):
     started = now_utc()
-    start = (dt.date.fromisoformat(trade_day) - dt.timedelta(days=LOOKBACK_CALENDAR_DAYS)).isoformat()
+    day = dt.date.fromisoformat(trade_day)
+    start = (day - dt.timedelta(days=LOOKBACK_CALENDAR_DAYS)).isoformat()
+    # 多取一个月，保证十年前那个月的月收盘也在
+    long_start = (years_before(day, LONG_YEARS) - dt.timedelta(days=40)).isoformat()
     login_with_retry()
     try:
         universe = fetch_universe()
         part = universe[shard::of]
         print(f"trade day {trade_day}, shard {shard}/{of}: {len(part)} of {len(universe)} instruments", flush=True)
-        rows, history, failures, splits = [], {}, [], []
+        rows, history, monthly, failures, splits = [], {}, {}, [], []
         for i, (code, name, kind) in enumerate(part, 1):
-            bars, err = fetch_bars(code, start, trade_day)
+            is_etf = kind == "ETF"
+            bars, err = fetch_bars(code, long_start if is_etf else start, trade_day)
             if err or not bars["closes"]:
                 failures.append({"code": code, "error": err or "empty"})
             else:
                 shown = to_display_code(code)
-                if kind == "ETF":
+                if is_etf:
                     days = adjust_etf_splits(bars)
                     if days:
                         splits.append({"code": shown, "dates": days})
-                rows.append(summarize(shown, name, kind, bars["dates"], bars["closes"], bars["amounts"]))
-                history[shown] = weekly_bars(**bars)
+                    months = monthly_closes(bars["dates"], bars["closes"])
+                    # 周线只要两年：从日线里截出两年再压，分片文件不必带十年周线
+                    k = next((j for j, d in enumerate(bars["dates"]) if d >= start), len(bars["dates"]))
+                    recent = {key: vals[k:] for key, vals in bars.items()}
+                else:
+                    months = fetch_monthly(code, long_start, trade_day)
+                    recent = bars
+                rows.append(summarize(shown, name, kind, bars["dates"], bars["closes"], bars["amounts"],
+                                      asof=trade_day, months=months))
+                history[shown] = weekly_bars(**recent)
+                monthly[shown] = months
             if i % 200 == 0:
                 print(f"{i}/{len(part)}", flush=True)
     finally:
@@ -171,7 +203,7 @@ def fetch(shard, of, trade_day):
     with open(os.path.join(SHARD_DIR, f"cn-{shard}.json"), "w", encoding="utf-8") as f:
         json.dump({"shard": shard, "of": of, "trade_day": trade_day, "universe": len(universe),
                    "part": len(part), "started": started, "rows": rows, "history": history,
-                   "failures": failures, "etf_splits": splits}, f, ensure_ascii=False)
+                   "monthly": monthly, "failures": failures, "etf_splits": splits}, f, ensure_ascii=False)
 
 
 def merge(of):
@@ -190,13 +222,14 @@ def merge(of):
     universe = total
     rows = [r for p in parts for r in p["rows"]]
     history = {c: b for p in parts for c, b in p["history"].items()}
+    monthly = {c: [tuple(x) for x in m] for p in parts for c, m in p["monthly"].items()}
     failures = [f for p in parts for f in p["failures"]]
     splits = sorted((s for p in parts for s in p.get("etf_splits", [])), key=lambda s: s["code"])
     has_bench = add_relative(rows, BENCH)
     add_liquidity_rank(rows)
     write_outputs(OUT_DIR, rows, {
         "market": "cn",
-        "source": "baostock，前复权日线",
+        "source": "baostock，前复权日线和月线（ETF 由日线压成月线）",
         "benchmark": BENCH if has_bench else None,
         "run_started_utc": min(p["started"] for p in parts),
         "run_finished_utc": now_utc(),
@@ -208,7 +241,7 @@ def merge(of):
         "etf_splits_adjusted": len(splits),
         "etf_split_sample": splits[:20],
         "shards": of,
-    }, history)
+    }, history, monthly)
     if not rows or len(rows) < 0.8 * universe:
         raise SystemExit("too many failures")
 

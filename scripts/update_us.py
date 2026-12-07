@@ -1,10 +1,10 @@
 """美股：每周更新全部在美上市股票（含 ADR）和 ETF，以及主要指数、波动率、美债收益率、
-商品期货和美元指数的均线、方向、涨跌幅和相对 SPY 强弱。
+商品期货和美元指数的三个期限的方向和强弱、涨跌幅、相对 SPY 强弱和多年位置。
 
-数据源：Yahoo Finance（经 yfinance），复权日线。
+数据源：Yahoo Finance（经 yfinance），复权日线（两年）和复权月线（约十年）。
 证券清单：Nasdaq Trader 公布的 nasdaqlisted.txt、otherlisted.txt（全部在美上市证券），
 去掉测试代码、权证、单位、配股权、优先股和债券。
-输出：data/us/ma_latest.csv、history_w.csv、ohlcv/<代码>.csv、meta.json（列见 common.py 和 README）。
+输出：data/us/ma_latest.csv、history_w.csv、ohlcv/<代码>.csv、monthly/<代码>.csv、meta.json（列见 common.py 和 README）。
 代码用 Yahoo 写法：BRK-B、^GSPC、BZ=F。
 
 每周排了两次（北京时间周六早上、上午补跑）：
@@ -25,7 +25,8 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import yfinance as yf
 
-from common import add_liquidity_rank, add_relative, already_done, summarize, weekly_bars, write_outputs
+from common import (add_liquidity_rank, add_relative, already_done, summarize, weekly_bars, write_outputs,
+                    years_before)
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 OUT_DIR = os.path.join(ROOT, "data", "us")
@@ -41,7 +42,7 @@ EXTRAS = [
     ("^GSPC", "标普500指数", "指数"), ("^NDX", "纳斯达克100指数", "指数"),
     ("^IXIC", "纳斯达克综合指数", "指数"), ("^DJI", "道琼斯工业指数", "指数"),
     ("^RUT", "罗素2000指数", "指数"), ("^SOX", "费城半导体指数", "指数"),
-    ("^VIX", "VIX波动率指数", "指数"), ("^TNX", "10年期美债收益率（数值为收益率×10）", "利率"),
+    ("^VIX", "VIX波动率指数", "指数"), ("^TNX", "10年期美债收益率（数值即收益率，%）", "利率"),
     ("BZ=F", "布伦特原油期货", "商品"), ("CL=F", "WTI原油期货", "商品"),
     ("NG=F", "美国天然气期货", "商品"), ("GC=F", "黄金期货", "商品"),
     ("SI=F", "白银期货", "商品"), ("HG=F", "铜期货", "商品"),
@@ -142,6 +143,36 @@ def fetch(tickers, tries=3):
     return {}
 
 
+def fetch_monthly(tickers, start, tries=3):
+    """返回 {代码: [(YYYY-MM, 月收盘)]}，从 start 起约十年的复权月线。本月那根还没走完，由
+    common.completed_months 去掉。月线只用来算多年位置，取不到不算失败，那几列留空。"""
+    for attempt in range(tries):
+        try:
+            df = yf.download(tickers, start=start, interval="1mo", auto_adjust=True,
+                             group_by="ticker", threads=True, progress=False)
+        except Exception as e:  # 网络或限流
+            print(f"monthly download error ({e!r}), retry {attempt + 1}", file=sys.stderr, flush=True)
+            time.sleep(30 * (attempt + 1))
+            continue
+        out = {}
+        for t in tickers:
+            if isinstance(df.columns, pd.MultiIndex):
+                if t not in df.columns.get_level_values(0):
+                    continue
+                sub = df[t]
+            else:
+                sub = df
+            sub = sub.dropna(subset=["Close"])
+            # 同一个月偶尔出现两行（月初一行、最新交易日一行），按月份留最后一行
+            months = {d.strftime("%Y-%m"): float(c) for d, c in zip(sub.index, sub["Close"].values)}
+            if months:
+                out[t] = sorted(months.items())
+        if out or attempt == tries - 1:
+            return out
+        time.sleep(30 * (attempt + 1))
+    return {}
+
+
 def drop_unfinished_bar(bars, now_ny):
     """美股盘中运行时，当天那根日线还没收盘，丢掉。"""
     if bars["dates"] and bars["dates"][-1] == now_ny.date().isoformat() and now_ny.time() < dt.time(16, 30):
@@ -149,7 +180,7 @@ def drop_unfinished_bar(bars, now_ny):
     return bars
 
 
-def refetch_stale(rows, history, universe, trade_day, now_ny, limit=200):
+def refetch_stale(rows, history, monthly, universe, trade_day, now_ny, limit=200):
     """批量下载偶尔漏掉个别代码的最后几根日线（例如拆股当天），逐个重取一次。
     返回重取后仍然停在 trade_day 之前的代码和日期，写进 meta 供账本查对。"""
     pos = {r["code"]: k for k, r in enumerate(rows)}
@@ -162,7 +193,8 @@ def refetch_stale(rows, history, universe, trade_day, now_ny, limit=200):
         bars = drop_unfinished_bar(got, now_ny)
         if bars["closes"] and bars["dates"][-1] > rows[pos[sym]]["date"]:
             name, kind = info[sym]
-            rows[pos[sym]] = summarize(sym, name, kind, bars["dates"], bars["closes"], bars["amounts"])
+            rows[pos[sym]] = summarize(sym, name, kind, bars["dates"], bars["closes"], bars["amounts"],
+                                       asof=trade_day, months=monthly.get(sym))
             history[sym] = weekly_bars(**bars)
     left = {r["code"]: r["date"] for r in rows if r["date"] < trade_day and r["code"] in info}
     print(f"stale before refetch {len(stale)}, after {len(left)}", flush=True)
@@ -182,10 +214,13 @@ def main():
 
     universe = fetch_universe()
     print(f"trade day {trade_day}, {len(universe)} instruments", flush=True)
-    rows, history, failures = [], {}, []
+    # 多取一个月，保证十年前那个月的月收盘也在
+    long_start = (years_before(dt.date.fromisoformat(trade_day), 10) - dt.timedelta(days=40)).isoformat()
+    rows, history, monthly, failures = [], {}, {}, []
     for i in range(0, len(universe), CHUNK):
         part = universe[i:i + CHUNK]
         got = fetch([sym for sym, _, _ in part])
+        monthly.update(fetch_monthly([sym for sym, _, _ in part], long_start))
         for sym, name, kind in part:
             if sym not in got:
                 failures.append({"code": sym, "error": "empty"})
@@ -194,18 +229,20 @@ def main():
             if not bars["closes"]:
                 failures.append({"code": sym, "error": "no finished bar"})
                 continue
-            rows.append(summarize(sym, name, kind, bars["dates"], bars["closes"], bars["amounts"]))
+            rows.append(summarize(sym, name, kind, bars["dates"], bars["closes"], bars["amounts"],
+                                  asof=trade_day, months=monthly.get(sym)))
             history[sym] = weekly_bars(**bars)
         print(f"{min(i + CHUNK, len(universe))}/{len(universe)}, ok {len(rows)}", flush=True)
         time.sleep(1)
 
-    stale = refetch_stale(rows, history, universe, trade_day, now_ny)
+    stale = refetch_stale(rows, history, monthly, universe, trade_day, now_ny)
 
     has_bench = add_relative(rows, BENCH)
     add_liquidity_rank(rows)
+    done = {r["code"] for r in rows}
     write_outputs(OUT_DIR, rows, {
         "market": "us",
-        "source": "Yahoo Finance（yfinance），复权日线",
+        "source": "Yahoo Finance（yfinance），复权日线和复权月线",
         "benchmark": BENCH if has_bench else None,
         "run_started_utc": started.isoformat(timespec="seconds"),
         "run_finished_utc": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
@@ -215,7 +252,7 @@ def main():
         "failed": len(failures),
         "failed_sample": failures[:20],
         "stale": stale,
-    }, history)
+    }, history, {k: v for k, v in monthly.items() if k in done})
     if not rows or len(rows) < 0.8 * len(universe):
         raise SystemExit("too many failures")
 
