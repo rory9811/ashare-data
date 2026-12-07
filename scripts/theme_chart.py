@@ -21,7 +21,7 @@
   python3 -I theme_chart.py --market us --codes MU,WDC,STX --out storage --dir up
   python3 -I theme_chart.py --market us --codes GLD,SLV,GDX --absolute GLD,SLV --out metals --dir down
 --dir 是主题的方向（up 向上、down 向下），给了就输出“价格与主题方向”；
---absolute 列出不比大盘强弱的代码：跟踪债券、商品、汇率的 ETF（利率、商品、汇率三类行自动算在内），
+--absolute 列出不比大盘强弱的代码：跟踪债券、商品、汇率的 ETF（利率、商品、汇率、波动率几类行自动算在内），
 它们只看自身方向，主题的强弱只由其余代码合成。
 只依赖标准库、matplotlib 和 curl。
 """
@@ -42,7 +42,7 @@ DATA_URL = "https://raw.githubusercontent.com/rory9811/ashare-data/data-{m}/{m}/
 MA_URL = "https://raw.githubusercontent.com/rory9811/ashare-data/data-{m}/{m}/ma_latest.csv"
 DIRECTION_WORDS = ("上涨", "上涨中回调", "转跌", "下跌", "下跌中反弹", "转涨", "震荡")
 STRENGTH_WORDS = ("强", "强中回落", "转弱", "弱", "弱中反弹", "转强", "反复")
-ABSOLUTE_KINDS = {"利率", "商品", "汇率"}
+ABSOLUTE_KINDS = {"利率", "商品", "汇率", "波动率"}
 HORIZON_NAMES = (("52w", "长期（近 52 周）"), ("26w", "中期（近 26 周）"), ("13w", "短期（近 13 周）"))
 # 上涨、下跌 K 线的颜色，按各市场习惯：美股绿涨红跌，A 股红涨绿跌
 CANDLE = {"us": ("#26a69a", "#ef5350"), "cn": ("#e5484d", "#26a69a")}

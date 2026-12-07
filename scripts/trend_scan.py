@@ -1,7 +1,7 @@
 """趋势扫描：从价格倒推主题时用的原材料。
 
 读数据分支里的 ma_latest.csv，把三组资产按相对大盘的强弱排一遍：
-  一、大类资产和主要指数（美股：指数、利率、商品、汇率；A 股：几只宽基指数）——全部列出，按类别分组；
+  一、大类资产和主要指数（美股：指数、VIX、利率、商品、汇率；A 股：几只宽基指数）——全部列出，按类别分组；
   二、成交额最大的股票（amt_pct ≥ 95，约为本市场前 5%；A 股排除 ST）——最强、最弱各 N 只；
   三、成交最活跃的 ETF（日均成交额排在本市场 ETF 前 10%，排除杠杆、反向和期权收益类）
       ——最强、最弱各 N 只。
@@ -12,7 +12,7 @@
   26w、52w     只按这一个期限。
 每周两种都跑一遍：默认找持续的，--by 13w 找新的。
 每行写方向和强弱标签（三个期限的组合，规则见 common.py 和 README）、三个期限的相对强弱、
-近 4 周相对强弱（近况）、10 年区间位置和成交额分位。利率、商品、汇率不比大盘，写的是自身涨跌
+近 4 周相对强弱（近况）、10 年区间位置和成交额分位。VIX、利率、商品、汇率不比大盘，写的是自身涨跌
 （利率是收益率变动的百分点）。
 
 它只给原材料。同一类资产（同一行业、同一种商品、同一个国家或同一种风格）一起出现在某一头，
@@ -39,8 +39,8 @@ DATA_URL = "https://raw.githubusercontent.com/rory9811/ashare-data/data-{m}/{m}/
 BENCH = {"us": "SPY", "cn": "000300.SH"}
 # A 股没有商品和利率行，只列宽基指数；美股按 kind 取全部大类资产
 CN_INDEXES = ["000001.SH", "000300.SH", "000905.SH", "000852.SH", "399006.SZ", "000688.SH"]
-MACRO_KINDS = ["指数", "利率", "商品", "汇率"]
-ABSOLUTE_KINDS = {"利率", "商品", "汇率"}
+MACRO_KINDS = ["指数", "波动率", "利率", "商品", "汇率"]
+ABSOLUTE_KINDS = {"波动率", "利率", "商品", "汇率"}
 HORIZONS = ["13w", "26w", "52w"]
 BIG_STOCK_PCT = 95
 ETF_TOP_SHARE = 0.10
@@ -117,9 +117,14 @@ def main():
     rows = load(args.market, args.csv)
     if "strength" not in rows[0] or "amt_pct" not in rows[0]:
         sys.exit("ma_latest.csv 还是旧格式（没有 strength 或 amt_pct 列），等数据仓库下一次计算完成后再扫描")
-    dates = sorted({r["date"] for r in rows if r["date"]})
+    # 数据日期取最多代码所在的那一天（个别停牌或数据滞后的代码日期更早）
+    counts = {}
+    for r in rows:
+        if r["date"]:
+            counts[r["date"]] = counts.get(r["date"], 0) + 1
+    day = max(counts, key=counts.get) if counts else "未知"
     by_word = "近 13、26、52 周相对强弱的综合名次" if args.by == "all" else f"近 {args.by[:-1]} 周相对强弱"
-    print(f"数据日期 {dates[-1] if dates else '未知'}；基准 {BENCH[args.market]}；排序按{by_word}。\n"
+    print(f"数据日期 {day}；基准 {BENCH[args.market]}；排序按{by_word}。\n"
           "相对 = 同期涨跌减去基准涨跌（百分点）。方向和强弱是三个期限的组合标签；"
           "近 4 周只是近况；10 年位置 0 = 十年最低，100 = 十年最高。")
 
@@ -128,7 +133,7 @@ def main():
     else:
         by_code = {r["code"]: r for r in rows}
         macro = [by_code[c] for c in CN_INDEXES if c in by_code]
-    print("\n一、大类资产和主要指数（按类别；指数按相对强弱、利率商品汇率按自身 26 周涨跌从强到弱）")
+    print("\n一、大类资产和主要指数（按类别；指数按相对强弱，VIX、利率、商品、汇率按自身 26 周涨跌从强到弱）")
     for kind in MACRO_KINDS:
         group = [r for r in macro if r["kind"] == kind]
         key = (lambda r: -(num(r["chg_26w"]) or 0)) if kind in ABSOLUTE_KINDS else \
