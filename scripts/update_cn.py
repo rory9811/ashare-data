@@ -10,7 +10,8 @@ etf_splits_adjusted 和 etf_split_sample。
 
 七千多个代码逐个查询，一台机器要五六个小时，所以分三步，由工作流把中间一步并行：
   plan             决定这次要不要算、算哪个交易日（写进 GITHUB_OUTPUT）：
-                   - 最新交易日的日线 baostock 还没入库时跳过，留给下一次定时运行；
+                   - 最新交易日的日线 baostock 还没入库时，定时运行跳过、留给下一次，手动运行或改了代码
+                     触发的运行改算上一个交易日；
                    - 定时运行时，数据已覆盖最新交易日且成功率达标，也跳过；
                    - 手动运行或改了代码触发的运行（环境变量 FORCE=1）总是重新计算。
   fetch --shard i --of n --trade-day D
@@ -60,7 +61,8 @@ def login_with_retry(tries=3):
     raise SystemExit("baostock login failed")
 
 
-def latest_trade_day(today):
+def recent_trade_days(today):
+    """最近 20 天里的交易日，升序（含今天，如果今天是交易日）。"""
     start = (today - dt.timedelta(days=20)).isoformat()
     rs = bs.query_trade_dates(start_date=start, end_date=today.isoformat())
     days = []
@@ -70,7 +72,7 @@ def latest_trade_day(today):
             days.append(d)
     if not days:
         raise SystemExit("no trading day found")
-    return days[-1]
+    return days
 
 
 def _f(x):
@@ -146,15 +148,25 @@ def now_utc():
 
 
 def plan():
-    """返回要计算的交易日；不需要计算时返回 None。"""
+    """返回要计算的交易日；不需要计算时返回 None。
+    最新交易日的日线还没入库时（例如交易日白天）：定时运行跳过，留给下一次；手动运行或改了代码触发的运行
+    改算上一个交易日——否则白天推送的代码改动要等到晚上才生效。"""
+    force = os.environ.get("FORCE") == "1"
     login_with_retry()
     try:
-        trade_day = latest_trade_day(dt.date.today())
-        if os.environ.get("FORCE") != "1" and already_done(OUT_DIR, trade_day):
-            print(f"cn data for {trade_day} already up to date, skip")
-            return None
+        days = recent_trade_days(dt.date.today())
+        trade_day = days[-1]
         if not day_loaded(trade_day):
-            print(f"{trade_day} daily bars not loaded in baostock yet, skip; the next scheduled run retries")
+            if not force or len(days) < 2:
+                print(f"{trade_day} daily bars not loaded in baostock yet, skip; the next scheduled run retries")
+                return None
+            print(f"{trade_day} daily bars not loaded yet; forced run uses the previous trading day {days[-2]}")
+            trade_day = days[-2]
+            if not day_loaded(trade_day):
+                print(f"{trade_day} not loaded either, skip")
+                return None
+        if not force and already_done(OUT_DIR, trade_day):
+            print(f"cn data for {trade_day} already up to date, skip")
             return None
         return trade_day
     finally:
