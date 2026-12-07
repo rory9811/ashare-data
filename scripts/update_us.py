@@ -42,7 +42,7 @@ EXTRAS = [
     ("^GSPC", "标普500指数", "指数"), ("^NDX", "纳斯达克100指数", "指数"),
     ("^IXIC", "纳斯达克综合指数", "指数"), ("^DJI", "道琼斯工业指数", "指数"),
     ("^RUT", "罗素2000指数", "指数"), ("^SOX", "费城半导体指数", "指数"),
-    ("^VIX", "VIX波动率指数", "指数"), ("^TNX", "10年期美债收益率（数值即收益率，%）", "利率"),
+    ("^VIX", "VIX波动率指数", "波动率"), ("^TNX", "10年期美债收益率（数值即收益率，%）", "利率"),
     ("BZ=F", "布伦特原油期货", "商品"), ("CL=F", "WTI原油期货", "商品"),
     ("NG=F", "美国天然气期货", "商品"), ("GC=F", "黄金期货", "商品"),
     ("SI=F", "白银期货", "商品"), ("HG=F", "铜期货", "商品"),
@@ -173,10 +173,15 @@ def fetch_monthly(tickers, start, tries=3):
     return {}
 
 
-def drop_unfinished_bar(bars, now_ny):
-    """美股盘中运行时，当天那根日线还没收盘，丢掉。"""
+def drop_unfinished_bar(bars, now_ny, trade_day=None):
+    """美股盘中运行时，当天那根日线还没收盘，丢掉。给了 trade_day 时，晚于它的日线也丢掉：
+    期货和美元指数周日晚上就开盘，周末手动运行会拿到一根没走完的周日日线，和其他代码的日期对不上。"""
     if bars["dates"] and bars["dates"][-1] == now_ny.date().isoformat() and now_ny.time() < dt.time(16, 30):
-        return {k: bars[k][:-1] for k in KEYS}
+        bars = {k: bars[k][:-1] for k in KEYS}
+    if trade_day:
+        n = sum(1 for d in bars["dates"] if d <= trade_day)
+        if n < len(bars["dates"]):
+            bars = {k: bars[k][:n] for k in KEYS}
     return bars
 
 
@@ -190,7 +195,7 @@ def refetch_stale(rows, history, monthly, universe, trade_day, now_ny, limit=200
         got = fetch([sym], tries=1).get(sym)
         if not got:
             continue
-        bars = drop_unfinished_bar(got, now_ny)
+        bars = drop_unfinished_bar(got, now_ny, trade_day)
         if bars["closes"] and bars["dates"][-1] > rows[pos[sym]]["date"]:
             name, kind = info[sym]
             rows[pos[sym]] = summarize(sym, name, kind, bars["dates"], bars["closes"], bars["amounts"],
@@ -225,7 +230,7 @@ def main():
             if sym not in got:
                 failures.append({"code": sym, "error": "empty"})
                 continue
-            bars = drop_unfinished_bar(got[sym], now_ny)
+            bars = drop_unfinished_bar(got[sym], now_ny, trade_day)
             if not bars["closes"]:
                 failures.append({"code": sym, "error": "no finished bar"})
                 continue
