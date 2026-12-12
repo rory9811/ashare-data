@@ -1,0 +1,267 @@
+{
+  "market": "cn",
+  "source": "baostock，前复权日线和月线（ETF 由日线压成月线）",
+  "benchmark": "000300.SH",
+  "run_started_utc": "2026-12-12T03:28:13+00:00",
+  "run_finished_utc": "2026-12-12T04:39:52+00:00",
+  "trade_day": "2026-12-11",
+  "instruments": 7538,
+  "ok": 7005,
+  "failed": 533,
+  "failed_sample": [
+    {
+      "code": "sz.399427",
+      "error": "empty"
+    },
+    {
+      "code": "sz.399908",
+      "error": "empty"
+    },
+    {
+      "code": "sz.399916",
+      "error": "empty"
+    },
+    {
+      "code": "sz.399926",
+      "error": "empty"
+    },
+    {
+      "code": "sz.399943",
+      "error": "empty"
+    },
+    {
+      "code": "sz.399951",
+      "error": "empty"
+    },
+    {
+      "code": "sz.399960",
+      "error": "empty"
+    },
+    {
+      "code": "sz.399968",
+      "error": "empty"
+    },
+    {
+      "code": "sh.000010",
+      "error": "用户未登录"
+    },
+    {
+      "code": "sh.000019",
+      "error": "用户未登录"
+    },
+    {
+      "code": "sh.000029",
+      "error": "用户未登录"
+    },
+    {
+      "code": "sh.000037",
+      "error": "用户未登录"
+    },
+    {
+      "code": "sh.000045",
+      "error": "用户未登录"
+    },
+    {
+      "code": "sh.000053",
+      "error": "用户未登录"
+    },
+    {
+      "code": "sh.000062",
+      "error": "用户未登录"
+    },
+    {
+      "code": "sh.000070",
+      "error": "用户未登录"
+    },
+    {
+      "code": "sh.000078",
+      "error": "用户未登录"
+    },
+    {
+      "code": "sh.000096",
+      "error": "用户未登录"
+    },
+    {
+      "code": "sh.000104",
+      "error": "用户未登录"
+    },
+    {
+      "code": "sh.000120",
+      "error": "用户未登录"
+    }
+  ],
+  "etf_splits_adjusted": 153,
+  "etf_split_sample": [
+    {
+      "code": "159220.SZ",
+      "dates": [
+        "2025-11-10"
+      ]
+    },
+    {
+      "code": "159231.SZ",
+      "dates": [
+        "2025-08-11"
+      ]
+    },
+    {
+      "code": "159246.SZ",
+      "dates": [
+        "2026-02-13"
+      ]
+    },
+    {
+      "code": "159300.SZ",
+      "dates": [
+        "2024-06-25"
+      ]
+    },
+    {
+      "code": "159305.SZ",
+      "dates": [
+        "2026-05-21"
+      ]
+    },
+    {
+      "code": "159320.SZ",
+      "dates": [
+        "2026-07-15"
+      ]
+    },
+    {
+      "code": "159325.SZ",
+      "dates": [
+        "2026-09-14"
+      ]
+    },
+    {
+      "code": "159368.SZ",
+      "dates": [
+        "2026-07-07"
+      ]
+    },
+    {
+      "code": "159375.SZ",
+      "dates": [
+        "2026-06-26"
+      ]
+    },
+    {
+      "code": "159381.SZ",
+      "dates": [
+        "2026-06-03"
+      ]
+    },
+    {
+      "code": "159387.SZ",
+      "dates": [
+        "2026-03-30"
+      ]
+    },
+    {
+      "code": "159388.SZ",
+      "dates": [
+        "2026-01-26"
+      ]
+    },
+    {
+      "code": "159393.SZ",
+      "dates": [
+        "2025-03-31"
+      ]
+    },
+    {
+      "code": "159507.SZ",
+      "dates": [
+        "2026-06-09"
+      ]
+    },
+    {
+      "code": "159516.SZ",
+      "dates": [
+        "2026-03-30",
+        "2026-07-10"
+      ]
+    },
+    {
+      "code": "159527.SZ",
+      "dates": [
+        "2026-07-22"
+      ]
+    },
+    {
+      "code": "159537.SZ",
+      "dates": [
+        "2026-06-26"
+      ]
+    },
+    {
+      "code": "159538.SZ",
+      "dates": [
+        "2026-07-17"
+      ]
+    },
+    {
+      "code": "159546.SZ",
+      "dates": [
+        "2026-06-10"
+      ]
+    },
+    {
+      "code": "159558.SZ",
+      "dates": [
+        "2026-07-09"
+      ]
+    }
+  ],
+  "shards": 8,
+  "columns": [
+    "code",
+    "name",
+    "kind",
+    "date",
+    "close",
+    "ma50",
+    "ma200",
+    "trend",
+    "strength",
+    "chg_1w",
+    "chg_4w",
+    "chg_13w",
+    "chg_26w",
+    "chg_52w",
+    "rel_1w",
+    "rel_4w",
+    "rel_13w",
+    "rel_26w",
+    "rel_52w",
+    "high_250",
+    "pct_from_high",
+    "chg_3y",
+    "chg_5y",
+    "rel_3y",
+    "rel_5y",
+    "pos_5y",
+    "pos_10y",
+    "from_high_10y",
+    "months",
+    "amt_20d",
+    "amt_pct"
+  ],
+  "history_weeks": 104,
+  "history_months": 120,
+  "history_format": "ohlcv-weekly-104+monthly-120",
+  "ohlcv_fields": [
+    "week",
+    "open",
+    "high",
+    "low",
+    "close",
+    "amount"
+  ],
+  "monthly_fields": [
+    "month",
+    "close"
+  ],
+  "with_monthly": 5843
+}
